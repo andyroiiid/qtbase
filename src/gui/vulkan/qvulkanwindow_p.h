@@ -113,6 +113,8 @@ public:
         VkCommandBuffer presTransCmdBuf = VK_NULL_HANDLE;
         VkImage msaaImage = VK_NULL_HANDLE;
         VkImageView msaaImageView = VK_NULL_HANDLE;
+        VkSemaphore drawSem = VK_NULL_HANDLE;
+        VkSemaphore presTransSem = VK_NULL_HANDLE;
     } imageRes[MAX_SWAPCHAIN_BUFFER_COUNT];
 
     VkDeviceMemory msaaImageMem = VK_NULL_HANDLE;
@@ -121,8 +123,6 @@ public:
 
     struct FrameResources {
         VkSemaphore imageSem = VK_NULL_HANDLE;
-        VkSemaphore drawSem = VK_NULL_HANDLE;
-        VkSemaphore presTransSem = VK_NULL_HANDLE;
         VkFence cmdFence = VK_NULL_HANDLE;
         VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
         bool imageAcquired = false;

@@ -1180,6 +1180,7 @@ void QVulkanWindowPrivate::recreateSwapChain()
         }
     }
 
+    VkSemaphoreCreateInfo semInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0 };
     VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT };
 
     for (int i = 0; i < swapChainBufferCount; ++i) {
@@ -1221,9 +1222,15 @@ void QVulkanWindowPrivate::recreateSwapChain()
         fbInfo.width = swapChainImageSize.width();
         fbInfo.height = swapChainImageSize.height();
         fbInfo.layers = 1;
-        VkResult err = devFuncs->vkCreateFramebuffer(dev, &fbInfo, nullptr, &image.fb);
+        err = devFuncs->vkCreateFramebuffer(dev, &fbInfo, nullptr, &image.fb);
         if (err != VK_SUCCESS) {
             qWarning("QVulkanWindow: Failed to create framebuffer: %d", err);
+            return;
+        }
+
+        err = devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &image.drawSem);
+        if (err != VK_SUCCESS) {
+            qWarning("QVulkanWindow: Failed to create image drawSem: %d", err);
             return;
         }
 
@@ -1264,22 +1271,24 @@ void QVulkanWindowPrivate::recreateSwapChain()
                 qWarning("QVulkanWindow: Failed to end acquire-on-present-queue command buffer: %d", err);
                 return;
             }
+
+            err = devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &image.presTransSem);
+            if (err != VK_SUCCESS) {
+                qWarning("QVulkanWindow: Failed to create image presTransSem: %d", err);
+                return;
+            }
         }
     }
 
     currentImage = 0;
 
-    VkSemaphoreCreateInfo semInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0 };
     for (int i = 0; i < frameLag; ++i) {
         FrameResources &frame(frameRes[i]);
 
         frame.imageAcquired = false;
         frame.imageSemWaitable = false;
 
-        devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.imageSem);
-        devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.drawSem);
-        if (gfxQueueFamilyIdx != presQueueFamilyIdx)
-            devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.presTransSem);
+        err = devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.imageSem);
 
         err = devFuncs->vkCreateFence(dev, &fenceInfo, nullptr, &frame.cmdFence);
         if (err != VK_SUCCESS) {
@@ -1450,14 +1459,6 @@ void QVulkanWindowPrivate::releaseSwapChain()
             devFuncs->vkDestroySemaphore(dev, frame.imageSem, nullptr);
             frame.imageSem = VK_NULL_HANDLE;
         }
-        if (frame.drawSem) {
-            devFuncs->vkDestroySemaphore(dev, frame.drawSem, nullptr);
-            frame.drawSem = VK_NULL_HANDLE;
-        }
-        if (frame.presTransSem) {
-            devFuncs->vkDestroySemaphore(dev, frame.presTransSem, nullptr);
-            frame.presTransSem = VK_NULL_HANDLE;
-        }
         if (frame.cmdFence) {
             if (frame.cmdFenceWaitable)
                 devFuncs->vkWaitForFences(dev, 1, &frame.cmdFence, VK_TRUE, UINT64_MAX);
@@ -1488,6 +1489,14 @@ void QVulkanWindowPrivate::releaseSwapChain()
         if (image.msaaImage) {
             devFuncs->vkDestroyImage(dev, image.msaaImage, nullptr);
             image.msaaImage = VK_NULL_HANDLE;
+        }
+        if (image.drawSem) {
+            devFuncs->vkDestroySemaphore(dev, image.drawSem, nullptr);
+            image.drawSem = VK_NULL_HANDLE;
+        }
+        if (image.presTransSem) {
+            devFuncs->vkDestroySemaphore(dev, image.presTransSem, nullptr);
+            image.presTransSem = VK_NULL_HANDLE;
         }
     }
 
@@ -2057,7 +2066,7 @@ void QVulkanWindowPrivate::endFrame()
     }
     if (!frameGrabbing) {
         submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = &frame.drawSem;
+        submitInfo.pSignalSemaphores = &image.drawSem;
     }
     VkPipelineStageFlags psf = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     submitInfo.pWaitDstStageMask = &psf;
@@ -2086,8 +2095,8 @@ void QVulkanWindowPrivate::endFrame()
 
     if (gfxQueueFamilyIdx != presQueueFamilyIdx) {
         // Submit the swapchain image acquire to the present queue.
-        submitInfo.pWaitSemaphores = &frame.drawSem;
-        submitInfo.pSignalSemaphores = &frame.presTransSem;
+        submitInfo.pWaitSemaphores = &image.drawSem;
+        submitInfo.pSignalSemaphores = &image.presTransSem;
         submitInfo.pCommandBuffers = &image.presTransCmdBuf; // must be USAGE_SIMULTANEOUS
         err = devFuncs->vkQueueSubmit(presQueue, 1, &submitInfo, VK_NULL_HANDLE);
         if (err != VK_SUCCESS) {
@@ -2105,7 +2114,7 @@ void QVulkanWindowPrivate::endFrame()
     presInfo.pSwapchains = &swapChain;
     presInfo.pImageIndices = &currentImage;
     presInfo.waitSemaphoreCount = 1;
-    presInfo.pWaitSemaphores = gfxQueueFamilyIdx == presQueueFamilyIdx ? &frame.drawSem : &frame.presTransSem;
+    presInfo.pWaitSemaphores = gfxQueueFamilyIdx == presQueueFamilyIdx ? &image.drawSem : &image.presTransSem;
 
     // Do platform-specific WM notification. F.ex. essential on Wayland in
     // order to circumvent driver frame callbacks
